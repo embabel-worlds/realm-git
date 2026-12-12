@@ -58,9 +58,10 @@ lines of one commit.
 ## The dev vocabulary
 
 A `GitCommit` is a `Commit` and a `GitFileChange` a `FileChange` of
-[realm-dev-vocabulary](https://github.com/embabel-worlds/realm-dev-vocabulary), which must be
-installed first. A commit's `key` (`github.com/acme/shop@<sha>`) is the key realm-github carries on
-the same commit, which is how a line's commit reaches its pull request.
+[realm-dev-vocabulary](https://github.com/embabel-worlds/realm-dev-vocabulary), which realm.yml
+declares under `requires` (`dev-vocabulary: "[0.3.0,1.0.0)"`), so installing this realm brings it in
+first. A commit's `key` (`github.com/acme/shop@<sha>`) is the key realm-github carries on the same
+commit, which is how a line's commit reaches its pull request.
 
 `authorKind` is decided from what git alone records: `assisted` when a `Co-Authored-By` trailer
 names a coding agent, `bot` or `agent` when the author's name or address carries `[bot]`, otherwise
@@ -76,7 +77,8 @@ names a coding agent, `bot` or `agent` when the author's name or address carries
 
 ## Requires
 
-An Embabel appliance with the `git` producer kind (embabel/me#3990).
+- realm-dev-vocabulary, any version from 0.3.0 up to but not including 1.0.0, declared in realm.yml.
+- An Embabel appliance with the `git` producer kind (embabel/me#3990).
 
 ## Verify
 
