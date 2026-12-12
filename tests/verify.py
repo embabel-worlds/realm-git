@@ -15,7 +15,7 @@ EXPECTED_REQUIRES = {"dev-vocabulary": "[0.3.0,1.0.0)"}
 
 # What a line of the subset may look like. A value is a plain word or phrase: no quotes, no #, no
 # colon followed by a space, and nothing at the start that YAML would read as syntax. A key is at
-# most 64 characters, because YAML readers such as libyaml refuse a key over 1024.
+# most 64 characters, because some YAML readers refuse a key over 1024.
 KEY = r"[a-z][a-z0-9-]{0,63}"
 SCALAR = r"[A-Za-z0-9][A-Za-z0-9 ./@_+-]*(?::[A-Za-z0-9/][A-Za-z0-9 ./@_+-]*)*(?<! )"
 TOP_VALUE = re.compile(rf"({KEY}): ({SCALAR})")
