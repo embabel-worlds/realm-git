@@ -4,7 +4,7 @@ against `git` run over a bare clone of the same pinned commit.
 The battery first checks that realm.yml declares version 0.1.5 and its dev-vocabulary requirement.
 
 Reads APPLIANCE and AUTH (user:pass; EMBABEL_AUTH is accepted too)."""
-import base64, collections, datetime, json, os, subprocess, sys, tempfile, urllib.request
+import base64, collections, datetime, json, os, re, subprocess, sys, tempfile, urllib.request
 
 # The battery refuses to run unless realm.yml declares the version and the vocabulary requirement
 # this battery was written against. It reads the file with the standard library only.
@@ -12,42 +12,67 @@ EXPECTED_VERSION = "0.1.5"
 EXPECTED_REQUIRES = {"dev-vocabulary": "[0.3.0,1.0.0)"}
 
 
-def unquote(value):
-    value = value.strip()
-    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-        return value[1:-1]
-    return value
+def read_scalar(text):
+    """Read one YAML scalar from the text after a colon. Returns the value, or None when malformed."""
+    text = text.strip()
+    if text[:1] in ("\"", "'"):
+        quote = text[0]
+        end = text.find(quote, 1)
+        if end == -1:
+            return None
+        rest = text[end + 1:].strip()
+        if rest and not rest.startswith("#"):
+            return None
+        return text[1:end]
+    cut = re.search(r"(^|\s)#", text)
+    return (text[:cut.start()] if cut else text).strip()
 
 
 def read_realm_metadata():
+    """Returns (version, requires). requires is a dict of the block map under a bare `requires:`,
+    or a string saying why there is none."""
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "realm.yml")
     with open(path, encoding="utf-8") as f:
         lines = f.read().splitlines()
     version = None
-    requires = {}
+    requires = "no requires map (no requires: line)"
     in_requires = False
-    for line in lines:
-        if line.startswith("version:"):
-            version = unquote(line.split(":", 1)[1])
-        if line.startswith("requires:"):
-            in_requires = True
+    entries = {}
+    for number, line in enumerate(lines, 1):
+        if line and not line[0].isspace():
+            in_requires = False
+            if line.startswith("version:"):
+                version = read_scalar(line.split(":", 1)[1])
+            elif line.startswith("requires:"):
+                if re.fullmatch(r"requires:\s*(\s#.*)?", line):
+                    in_requires = True
+                    entries = {}
+                    requires = entries
+                else:
+                    requires = f"no requires map ({line.strip()[:40]})"
             continue
         if not in_requires or not line.strip() or line.lstrip().startswith("#"):
             continue
-        if not line[0].isspace():
+        match = re.fullmatch(r"\s+([A-Za-z0-9._-]+):(.*)", line)
+        value = read_scalar(match.group(2)) if match else None
+        if not value:
+            requires = f"an unreadable requires map (line {number})"
             in_requires = False
             continue
-        key, _, value = line.strip().partition(":")
-        requires[key.strip()] = unquote(value)
+        entries[match.group(1)] = value
     return version, requires
 
 
 print("== Metadata: realm.yml ==")
 metadata_failures = 0
 version, requires = read_realm_metadata()
+if isinstance(requires, str):
+    vocabulary = requires
+else:
+    vocabulary = requires.get("dev-vocabulary")
 for name, expected, actual in [
     ("version", EXPECTED_VERSION, version),
-    ("requires dev-vocabulary", EXPECTED_REQUIRES["dev-vocabulary"], requires.get("dev-vocabulary")),
+    ("requires dev-vocabulary", EXPECTED_REQUIRES["dev-vocabulary"], vocabulary),
 ]:
     if expected == actual:
         print(f"  ok   {name} = {expected}")
