@@ -7,75 +7,134 @@ Reads APPLIANCE and AUTH (user:pass; EMBABEL_AUTH is accepted too)."""
 import base64, collections, datetime, json, os, re, subprocess, sys, tempfile, urllib.request
 
 # The battery refuses to run unless realm.yml declares the version and the vocabulary requirement
-# this battery was written against. It reads the file with the standard library only, and it accepts
-# only the one canonical form this realm ships, on purpose: any other spelling is a failure, so a
-# file that YAML reads differently from this check can never pass.
+# it was written against. It reads the file with the standard library, so it understands only a
+# small YAML subset: the one this realm.yml is written in. Every line of the file has to fit that
+# subset, and any line that does not fails both checks, rather than being guessed at.
 EXPECTED_VERSION = "0.1.5"
 EXPECTED_REQUIRES = {"dev-vocabulary": "[0.3.0,1.0.0)"}
 
-VERSION_LINE = re.compile(r"version: ([0-9A-Za-z.+-]+)")
-COMMENT_LINE = re.compile(r"  #( .*)?")
-ENTRY_LINE = re.compile(r'  ([a-z0-9][a-z0-9-]*): "([^"\\]*)"')
+# What a line of the subset may look like. A value is a plain word or phrase: no quotes, no #, no
+# colon followed by a space, and nothing at the start that YAML would read as syntax.
+KEY = r"[a-z][a-z0-9-]*"
+SCALAR = r"[A-Za-z0-9][A-Za-z0-9 ./@_+-]*(?::[A-Za-z0-9/][A-Za-z0-9 ./@_+-]*)*(?<! )"
+TOP_VALUE = re.compile(rf"({KEY}): ({SCALAR})")
+TOP_BLOCK = re.compile(rf"({KEY}): \|")
+TOP_OPEN = re.compile(rf"({KEY}):")
+LIST_ITEM = re.compile(rf"  - {SCALAR}")
+MAP_ENTRY = re.compile(r'  ([a-z0-9][a-z0-9-]*): "([^"\\]*)"')
+MAP_COMMENT = re.compile(r"  #( .*)?")
+
+
+class OutsideSubset(Exception):
+    """realm.yml has a line the battery does not read; the message says which and why."""
+
+
+def read_subset(path):
+    """Reads the top-level keys of a file in the subset into {key: (line, value)}. The value is the
+    text of a one-line value, a dict for a map of quoted strings, or None for a literal block or a
+    list. Raises OutsideSubset for the first line that does not fit."""
+    with open(path, "rb") as f:
+        pieces = f.read().split(b"\n")
+    lines = []
+    for number, piece in enumerate(pieces, 1):
+        if piece.endswith(b"\r") and number < len(pieces):
+            piece = piece[:-1]
+        if any(byte < 0x20 or byte > 0x7E for byte in piece):
+            raise OutsideSubset(f"not plain ASCII (line {number})")
+        lines.append(piece.decode("ascii"))
+    if lines and lines[-1] == "":
+        lines.pop()
+
+    top = {}
+    at = 0
+    while at < len(lines):
+        number, line = at + 1, lines[at]
+        if line == "":
+            at += 1
+            continue
+        if line.startswith(" "):
+            raise OutsideSubset(f"an indented line before the first key (line {number})")
+        # The lines under this key run up to the next line that starts at column 0.
+        end = at + 1
+        while end < len(lines) and (lines[end] == "" or lines[end].startswith(" ")):
+            end += 1
+        under = [(n + 1, lines[n]) for n in range(at + 1, end) if lines[n] != ""]
+        at = end
+
+        value = TOP_VALUE.fullmatch(line)
+        block = TOP_BLOCK.fullmatch(line)
+        open_ = TOP_OPEN.fullmatch(line)
+        match = value or block or open_
+        if not match:
+            raise OutsideSubset(f"a top-level line that is not key: value, key: | or key: (line {number})")
+        key = match.group(1)
+        if key in top:
+            raise OutsideSubset(f"{key} declared more than once (lines {top[key][0]}, {number})")
+
+        if value:
+            if under:
+                raise OutsideSubset(f"an indented line after a one-line value (line {under[0][0]})")
+            top[key] = (number, value.group(2))
+        elif block:
+            for i, (n, text) in enumerate(under):
+                if not text.startswith("  ") or (i == 0 and text[2:3] in ("", " ")):
+                    raise OutsideSubset(f"a literal block line not indented by two spaces (line {n})")
+            top[key] = (number, None)
+        elif not under:
+            raise OutsideSubset(f"nothing under {key}: (line {number})")
+        elif under[0][1].startswith("  - "):
+            for n, text in under:
+                if not LIST_ITEM.fullmatch(text):
+                    raise OutsideSubset(f"a line that is not a list item under {key}: (line {n})")
+            top[key] = (number, None)
+        else:
+            entries, seen = {}, {}
+            for n, text in under:
+                if MAP_COMMENT.fullmatch(text):
+                    continue
+                entry = MAP_ENTRY.fullmatch(text)
+                if not entry:
+                    raise OutsideSubset(f'a line that is not name: "value" under {key}: (line {n})')
+                name = entry.group(1)
+                if name in seen:
+                    raise OutsideSubset(f"{name} declared more than once (lines {seen[name]}, {n})")
+                seen[name] = n
+                entries[name] = entry.group(2)
+            if not entries:
+                raise OutsideSubset(f"nothing under {key}: but comments (line {number})")
+            top[key] = (number, entries)
+    return top
 
 
 def read_realm_metadata():
-    """Returns (version, requires). Each is a value, None when absent, or a string saying why it is
-    unreadable. requires is a dict of the entries when the block reads cleanly."""
+    """Returns (version, requires). Each is a value, None when absent, or a string saying why it
+    cannot be read. requires is a dict of its entries when it is a map."""
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "realm.yml")
-    with open(path, encoding="utf-8") as f:
-        lines = f.read().splitlines()
-    top = {"version": [], "requires": []}
-    for number, line in enumerate(lines, 1):
-        if not line or line[0].isspace() or line.startswith("#"):
-            continue
-        key = line.split(":", 1)[0].strip().strip("\"'").strip()
-        if key in top:
-            top[key].append(number)
-
-    def repeated(key, numbers):
-        return f"{key} declared more than once (lines {', '.join(map(str, numbers))})"
-
-    if len(top["version"]) > 1:
-        version = repeated("version", top["version"])
-    elif not top["version"]:
-        version = None
-    else:
-        match = VERSION_LINE.fullmatch(lines[top["version"][0] - 1])
-        version = match.group(1) if match else f"an unreadable version line (line {top['version'][0]})"
-
-    if len(top["requires"]) > 1:
-        return version, repeated("requires", top["requires"])
-    if not top["requires"]:
-        return version, None
-    start = top["requires"][0]
-    if lines[start - 1] != "requires:":
-        return version, f"no requires map (line {start}: {lines[start - 1][:40]})"
-    entries = {}
-    seen = {}
-    for number in range(start + 1, len(lines) + 1):
-        line = lines[number - 1]
-        if line and not line[0].isspace():
-            break
-        if not line or COMMENT_LINE.fullmatch(line):
-            continue
-        match = ENTRY_LINE.fullmatch(line)
-        if not match:
-            return version, f"an unreadable requires map (line {number})"
-        key = match.group(1)
-        seen.setdefault(key, []).append(number)
-        if len(seen[key]) > 1:
-            return version, repeated(key, seen[key])
-        entries[key] = match.group(2)
-    return version, entries
+    try:
+        top = read_subset(path)
+    except OutsideSubset as e:
+        reason = f"realm.yml is outside the subset the battery reads: {e}"
+        return reason, reason
+    version = top.get("version")
+    if version is not None:
+        number, version = version
+        if not isinstance(version, str):
+            version = f"an unreadable version line (line {number})"
+    requires = top.get("requires")
+    if requires is not None:
+        number, requires = requires
+        if not isinstance(requires, dict):
+            requires = f"no requires map (line {number})"
+    return version, requires
 
 
 print("== Metadata: realm.yml ==")
 metadata_failures = 0
 version, requires = read_realm_metadata()
-if requires is None or isinstance(requires, str):
-    vocabulary = requires
-else:
+if isinstance(requires, dict):
     vocabulary = requires.get("dev-vocabulary")
+else:
+    vocabulary = requires
 for name, expected, actual in [
     ("version", EXPECTED_VERSION, version),
     ("requires dev-vocabulary", EXPECTED_REQUIRES["dev-vocabulary"], vocabulary),
