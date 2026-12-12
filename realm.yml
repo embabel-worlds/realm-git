@@ -18,8 +18,13 @@ description: |
   against the vocabulary reads git as it reads a forge, and a commit here is the commit realm-github
   links to its pull request: both carry the same `key`.
 
-  Requires realm-dev-vocabulary and the appliance's `git` producer kind.
-version: 0.1.4
+  Needs the appliance's `git` producer kind. It declares realm-dev-vocabulary under `requires`, so
+  installing it brings the vocabulary in first.
+version: 0.1.5
+requires:
+  # A git commit is a Commit and a file change a FileChange of the dev vocabulary, so the vocabulary installs first.
+  # The range stops before 1.0.0, as realm-github's does, so a minor vocabulary bump does not hold this realm back.
+  dev-vocabulary: "[0.3.0,1.0.0)"
 maturity: experimental
 url: https://github.com/embabel-worlds/realm-git
 author: Rod Johnson
